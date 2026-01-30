@@ -1,0 +1,20 @@
+{
+    "seq_len": 14,
+    "input_features": [
+        "bp_sys",
+        "bp_dia",
+        "heart_rate",
+        "glucose",
+        "sleep_hours",
+        "steps",
+        "fatigue",
+        "headache"
+    ],
+    "targets": [
+        "bp_sys",
+        "bp_dia",
+        "heart_rate",
+        "glucose",
+        "sleep_hours"
+    ]
+}

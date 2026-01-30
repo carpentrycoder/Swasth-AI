@@ -1,0 +1,582 @@
+# 🚨 Autoencoder-based Anomaly Detection from LSTM Baseline Outputs
+
+---
+
+## 🧠 CONTEXT
+
+This notebook trains an **unsupervised Autoencoder** to detect **patient-specific physiological anomalies** using **delta features** derived from a previously trained **LSTM baseline model**.
+
+The goal is **NOT disease diagnosis**, but identifying **meaningful deviations from a learned personal baseline**.
+
+This notebook is **Google Colab–ready**, thesis-grade, and suitable for product demos.
+
+---
+
+## 🎯 OBJECTIVE
+
+* Learn *normal physiological deviation patterns*
+* Detect abnormal trends (BP rise, glucose drift, sleep collapse)
+* Produce a continuous **anomaly_score** per patient-day
+* Avoid population-level thresholds
+
+---
+
+# 1️⃣ Environment Setup
+
+```python
+!pip install torch scikit-learn pandas numpy matplotlib seaborn tqdm joblib
+```
+
+```python
+import numpy as np
+import pandas as pd
+import torch
+import torch.nn as nn
+from torch.utils.data import Dataset, DataLoader
+from sklearn.preprocessing import MinMaxScaler
+from sklearn.metrics import roc_auc_score, precision_recall_fscore_support
+import matplotlib.pyplot as plt
+import seaborn as sns
+import json
+import joblib
+import random
+from tqdm import tqdm
+```
+
+```python
+SEED = 42
+np.random.seed(SEED)
+random.seed(SEED)
+torch.manual_seed(SEED)
+
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+DEVICE
+```
+
+---
+
+# 2️⃣ Data Generation (Delta Feature Dataset)
+
+> We simulate realistic delta features coming from an LSTM baseline model.
+
+```python
+N_PATIENTS = 25000
+DAYS = 120
+ANOMALY_RATIO = 0.3
+```
+
+```python
+records = []
+
+for user_id in tqdm(range(N_PATIENTS)):
+    anomaly_user = np.random.rand() < ANOMALY_RATIO
+    anomaly_start = np.random.randint(80, 110) if anomaly_user else None
+    anomaly_len = np.random.randint(3, 10) if anomaly_user else 0
+
+    bp_shift = 0
+    glu_shift = 0
+    sleep_drop = 0
+
+    for day in range(DAYS):
+        # Normal noise
+        delta_bp_sys = np.random.normal(0, 2)
+        delta_bp_dia = np.random.normal(0, 1.5)
+        delta_heart = delta_bp_sys * 0.3 + np.random.normal(0, 1)
+        delta_glucose = np.random.normal(0, 2)
+        delta_sleep = np.random.normal(0, 0.3)
+
+        anomaly_flag = 0
+
+        if anomaly_user and anomaly_start <= day < anomaly_start + anomaly_len:
+            bp_shift += 0.5
+            glu_shift += 0.4
+            sleep_drop -= 0.2
+            anomaly_flag = 1
+
+        records.append({
+            "user_id": user_id,
+            "day_index": day,
+            "delta_bp_sys": delta_bp_sys + bp_shift,
+            "delta_bp_dia": delta_bp_dia + bp_shift * 0.6,
+            "delta_heart": delta_heart + bp_shift * 0.2,
+            "delta_glucose": delta_glucose + glu_shift,
+            "delta_sleep": delta_sleep + sleep_drop,
+            "anomaly_flag": anomaly_flag
+        })
+```
+
+```python
+df = pd.DataFrame(records)
+df.to_csv("anomaly_dataset.csv", index=False)
+print("Dataset shape:", df.shape)
+df.head()
+```
+
+---
+
+# 3️⃣ Data Inspection & Visualization
+
+```python
+df.describe()
+```
+
+```python
+print(df.isna().mean())
+```
+
+```python
+plt.figure(figsize=(12,5))
+for col in df.columns[2:7]:
+    sns.kdeplot(df[col], label=col)
+plt.legend(); plt.title("Delta Feature Distributions"); plt.show()
+```
+
+---
+
+# 4️⃣ Train / Validation / Test Split (USER-WISE)
+
+```python
+users = df.user_id.unique()
+np.random.shuffle(users)
+
+train_users = users[:int(0.7*len(users))]
+val_users   = users[int(0.7*len(users)):int(0.85*len(users))]
+test_users  = users[int(0.85*len(users)):]
+```
+
+```python
+train_df = df[(df.user_id.isin(train_users)) & (df.anomaly_flag == 0)]
+val_df   = df[df.user_id.isin(val_users)]
+test_df  = df[df.user_id.isin(test_users)]
+```
+
+> 🔒 **Why this split?**
+> We train **only on normal data** to avoid contaminating the learned baseline.
+
+---
+
+# 5️⃣ Feature Normalization
+
+```python
+FEATURES = [
+    "delta_bp_sys", "delta_bp_dia",
+    "delta_heart", "delta_glucose", "delta_sleep"
+]
+
+scaler = MinMaxScaler()
+train_df[FEATURES] = scaler.fit_transform(train_df[FEATURES])
+val_df[FEATURES]   = scaler.transform(val_df[FEATURES])
+test_df[FEATURES]  = scaler.transform(test_df[FEATURES])
+
+joblib.dump(scaler, "delta_scaler.pkl")
+```
+
+---
+
+# 6️⃣ PyTorch Dataset
+
+```python
+class DeltaDataset(Dataset):
+    def __init__(self, df):
+        self.X = torch.tensor(df[FEATURES].values, dtype=torch.float32)
+        self.y = torch.tensor(df.anomaly_flag.values)
+
+    def __len__(self):
+        return len(self.X)
+
+    def __getitem__(self, idx):
+        return self.X[idx], self.y[idx]
+```
+
+```python
+train_loader = DataLoader(DeltaDataset(train_df), batch_size=256, shuffle=True)
+val_loader   = DataLoader(DeltaDataset(val_df), batch_size=256)
+test_loader  = DataLoader(DeltaDataset(test_df), batch_size=256)
+```
+
+---
+
+# 7️⃣ Autoencoder Architecture
+
+```python
+class AutoEncoder(nn.Module):
+    def __init__(self, input_dim=5, latent_dim=3):
+        super().__init__()
+        self.encoder = nn.Sequential(
+            nn.Linear(input_dim, 16), nn.ReLU(),
+            nn.Linear(16, latent_dim)
+        )
+        self.decoder = nn.Sequential(
+            nn.Linear(latent_dim, 16), nn.ReLU(),
+            nn.Linear(16, input_dim)
+        )
+
+    def forward(self, x):
+        z = self.encoder(x)
+        return self.decoder(z)
+```
+
+```python
+model = AutoEncoder().to(DEVICE)
+criterion = nn.MSELoss()
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+```
+
+---
+
+# 8️⃣ Training Loop
+
+```python
+EPOCHS = 30
+best_loss = float('inf')
+
+for epoch in range(EPOCHS):
+    model.train()
+    train_loss = 0
+    for X, _ in train_loader:
+        X = X.to(DEVICE)
+        optimizer.zero_grad()
+        recon = model(X)
+        loss = criterion(recon, X)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        optimizer.step()
+        train_loss += loss.item()
+
+    model.eval()
+    val_loss = 0
+    with torch.no_grad():
+        for X, _ in val_loader:
+            X = X.to(DEVICE)
+            val_loss += criterion(model(X), X).item()
+
+    print(f"Epoch {epoch+1} | Train: {train_loss:.4f} | Val: {val_loss:.4f}")
+
+    if val_loss < best_loss:
+        best_loss = val_loss
+        torch.save(model.state_dict(), "anomaly_autoencoder.pt")
+```
+
+---
+
+# 9️⃣ Threshold Calculation
+
+```python
+model.load_state_dict(torch.load("anomaly_autoencoder.pt"))
+model.eval()
+
+errors = []
+with torch.no_grad():
+    for X, _ in val_loader:
+        X = X.to(DEVICE)
+        recon = model(X)
+        errors.extend(torch.mean((X - recon) ** 2, dim=1).cpu().numpy())
+
+threshold = np.percentile(errors, 95)
+```
+
+```python
+with open("thresholds.json", "w") as f:
+    json.dump({"reconstruction_threshold": float(threshold)}, f, indent=4)
+
+threshold
+```
+
+> 📌 **Why percentile-based threshold?**
+> Avoids population bias and adapts to learned normal variation.
+
+---
+
+# 🔟 Evaluation
+
+```python
+scores, labels = [], []
+with torch.no_grad():
+    for X, y in test_loader:
+        X = X.to(DEVICE)
+        recon = model(X)
+        score = torch.mean((X - recon) ** 2, dim=1)
+        scores.extend(score.cpu().numpy())
+        labels.extend(y.numpy())
+```
+
+```python
+auc = roc_auc_score(labels, scores)
+precision, recall, f1, _ = precision_recall_fscore_support(labels, np.array(scores) > threshold, average='binary')
+
+print(f"ROC-AUC: {auc:.3f}")
+print(f"Precision: {precision:.3f}, Recall: {recall:.3f}, F1: {f1:.3f}")
+```
+
+```python
+plt.hist(scores, bins=50)
+plt.axvline(threshold, color='red')
+plt.title("Reconstruction Error Distribution"); plt.show()
+```
+
+---
+
+# 1️⃣1️⃣ Inference Example (Single Patient)
+
+```python
+sample_user = test_df.user_id.unique()[0]
+sample = test_df[test_df.user_id == sample_user]
+
+X = torch.tensor(sample[FEATURES].values, dtype=torch.float32).to(DEVICE)
+with torch.no_grad():
+    recon = model(X)
+    score = torch.mean((X - recon) ** 2, dim=1).cpu().numpy()
+
+plt.plot(score); plt.axhline(threshold, color='red')
+plt.title(f"Anomaly Score — User {sample_user}"); plt.show()
+```
+
+---
+
+# 1️⃣2️⃣ Pipeline Integration
+
+**Flow:**
+
+```
+Daily vitals → LSTM baseline → delta features → Autoencoder → anomaly_score
+```
+
+The anomaly_score feeds into:
+
+* Severity classification
+* Risk forecasting
+* Doctor alerting systems
+
+---
+
+# 🎓 Thesis-Worthy Notes
+
+✔ Personalized anomaly detection
+✔ Unsupervised learning in healthcare
+✔ No disease labels required
+✔ Early warning without panic
+
+🚀 **This notebook completes the anomaly intelligence layer of VITALS_AI.**
+
+
+
+
+
+updated notebook :
+
+import pandas as pd
+
+# Path from Google Drive
+DATA_PATH = "/content/drive/MyDrive/Colab Notebooks/Major_Project_Notebooks/vital_ai_folder/anomaly_detection_from_lstm/vitals_anomaly_autoencoder_dataset.csv"
+
+# Load dataset
+df = pd.read_csv(DATA_PATH)
+
+# Sort for temporal modeling
+df = df.sort_values(["user_id", "day_index"]).reset_index(drop=True)
+
+print("Dataset shape:", df.shape)
+display(df.head())
+
+
+df.describe()
+print(df.isna().mean())
+plt.figure(figsize=(12,5))
+for col in df.columns[2:7]:
+    sns.kdeplot(df[col], label=col)
+plt.legend(); plt.title("Delta Feature Distributions"); plt.show()
+
+# =============================
+# Create delta features (day-to-day change per user)
+# =============================
+
+DELTA_COLS = {
+    "bp_sys": "delta_bp_sys",
+    "bp_dia": "delta_bp_dia",
+    "heart_rate": "delta_heart",
+    "glucose": "delta_glucose",
+    "sleep_hours": "delta_sleep"
+}
+
+for src, delta in DELTA_COLS.items():
+    df[delta] = df.groupby("user_id")[src].diff()
+
+# First day has NaN deltas → fill with 0
+df[list(DELTA_COLS.values())] = df[list(DELTA_COLS.values())].fillna(0.0)
+
+print("Delta features created:")
+print(df[list(DELTA_COLS.values())].head())
+
+print(df.columns.tolist())
+
+users = df.user_id.unique()
+np.random.shuffle(users)
+
+train_users = users[:int(0.7*len(users))]
+val_users   = users[int(0.7*len(users)):int(0.85*len(users))]
+test_users  = users[int(0.85*len(users)):]
+
+train_df = df[(df.user_id.isin(train_users)) & (df.anomaly_flag == 0)]
+val_df   = df[df.user_id.isin(val_users)]
+test_df  = df[df.user_id.isin(test_users)]
+
+from sklearn.preprocessing import MinMaxScaler
+import joblib
+
+FEATURES = [
+    "delta_bp_sys",
+    "delta_bp_dia",
+    "delta_heart",
+    "delta_glucose",
+    "delta_sleep"
+]
+
+# =============================
+# Ensure float32 (SAFE)
+# =============================
+train_df.loc[:, FEATURES] = train_df.loc[:, FEATURES].astype("float32")
+val_df.loc[:, FEATURES]   = val_df.loc[:, FEATURES].astype("float32")
+test_df.loc[:, FEATURES]  = test_df.loc[:, FEATURES].astype("float32")
+
+# =============================
+# Scale delta features
+# =============================
+scaler = MinMaxScaler()
+
+train_df.loc[:, FEATURES] = scaler.fit_transform(train_df.loc[:, FEATURES])
+val_df.loc[:, FEATURES]   = scaler.transform(val_df.loc[:, FEATURES])
+test_df.loc[:, FEATURES]  = scaler.transform(test_df.loc[:, FEATURES])
+
+# =============================
+# Save scaler
+# =============================
+joblib.dump(scaler, "delta_scaler.pkl")
+
+print("✔ Delta features scaled successfully")
+print(train_df[FEATURES].describe())
+
+class DeltaDataset(Dataset):
+    def __init__(self, df):
+        self.X = torch.tensor(df[FEATURES].values, dtype=torch.float32)
+        self.y = torch.tensor(df.anomaly_flag.values)
+
+    def __len__(self):
+        return len(self.X)
+
+    def __getitem__(self, idx):
+        return self.X[idx], self.y[idx]
+
+train_loader = DataLoader(DeltaDataset(train_df), batch_size=256, shuffle=True)
+val_loader   = DataLoader(DeltaDataset(val_df), batch_size=256)
+test_loader  = DataLoader(DeltaDataset(test_df), batch_size=256)
+
+class AutoEncoder(nn.Module):
+    def __init__(self, input_dim=5, latent_dim=3):
+        super().__init__()
+        self.encoder = nn.Sequential(
+            nn.Linear(input_dim, 16), nn.ReLU(),
+            nn.Linear(16, latent_dim)
+        )
+        self.decoder = nn.Sequential(
+            nn.Linear(latent_dim, 16), nn.ReLU(),
+            nn.Linear(16, input_dim)
+        )
+
+    def forward(self, x):
+        z = self.encoder(x)
+        return self.decoder(z)
+
+
+model = AutoEncoder().to(DEVICE)
+criterion = nn.MSELoss()
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+
+EPOCHS = 30
+PATIENCE = 5
+
+best_loss = float("inf")
+patience_counter = 0
+
+for epoch in range(EPOCHS):
+    # -------- TRAIN --------
+    model.train()
+    train_loss = 0
+    for X, _ in train_loader:
+        X = X.to(DEVICE)
+        optimizer.zero_grad()
+        recon = model(X)
+        loss = criterion(recon, X)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        optimizer.step()
+        train_loss += loss.item()
+
+    # -------- VALIDATE --------
+    model.eval()
+    val_loss = 0
+    with torch.no_grad():
+        for X, _ in val_loader:
+            X = X.to(DEVICE)
+            val_loss += criterion(model(X), X).item()
+
+    print(f"Epoch {epoch+1:02d} | Train: {train_loss:.4f} | Val: {val_loss:.4f}")
+
+    # -------- EARLY STOPPING LOGIC --------
+    if val_loss < best_loss:
+        best_loss = val_loss
+        patience_counter = 0
+        torch.save(model.state_dict(), "anomaly_autoencoder.pt")
+    else:
+        patience_counter += 1
+        print(f"⏳ No improvement ({patience_counter}/{PATIENCE})")
+
+    if patience_counter >= PATIENCE:
+        print("🛑 Early stopping triggered")
+        break
+
+model.load_state_dict(torch.load("anomaly_autoencoder.pt"))
+model.eval()
+
+errors = []
+with torch.no_grad():
+    for X, _ in val_loader:
+        X = X.to(DEVICE)
+        recon = model(X)
+        errors.extend(torch.mean((X - recon) ** 2, dim=1).cpu().numpy())
+
+threshold = np.percentile(errors, 95)
+
+with open("thresholds.json", "w") as f:
+    json.dump({"reconstruction_threshold": float(threshold)}, f, indent=4)
+
+threshold
+
+scores, labels = [], []
+with torch.no_grad():
+    for X, y in test_loader:
+        X = X.to(DEVICE)
+        recon = model(X)
+        score = torch.mean((X - recon) ** 2, dim=1)
+        scores.extend(score.cpu().numpy())
+        labels.extend(y.numpy())
+
+auc = roc_auc_score(labels, scores)
+precision, recall, f1, _ = precision_recall_fscore_support(labels, np.array(scores) > threshold, average='binary')
+
+print(f"ROC-AUC: {auc:.3f}")
+print(f"Precision: {precision:.3f}, Recall: {recall:.3f}, F1: {f1:.3f}")
+
+plt.hist(scores, bins=50)
+plt.axvline(threshold, color='red')
+plt.title("Reconstruction Error Distribution"); plt.show()
+
+sample_user = test_df.user_id.unique()[0]
+sample = test_df[test_df.user_id == sample_user]
+
+X = torch.tensor(sample[FEATURES].values, dtype=torch.float32).to(DEVICE)
+with torch.no_grad():
+    recon = model(X)
+    score = torch.mean((X - recon) ** 2, dim=1).cpu().numpy()
+
+plt.plot(score); plt.axhline(threshold, color='red')
+plt.title(f"Anomaly Score — User {sample_user}"); plt.show()

@@ -1,0 +1,1 @@
+to run server use this : (.venv) PS C:\Users\Admin\Documents\GitHub\SwasthyaAI> uvicorn swasthyaai.main:app --reload

@@ -1,0 +1,35 @@
+# Backend Dependencies
+Django
+SQLAlchemy
+psycopg2-binary
+redis
+
+# Machine Learning (use latest wheels available on PyPI)
+pandas
+numpy
+spacy
+
+# OCR and Image Processing
+pytesseract
+opencv-python
+Pillow
+PyPDF2
+
+# Data Processing
+requests
+beautifulsoup4
+matplotlib
+seaborn
+
+# Web and API
+gunicorn
+flask-cors
+flask-jwt-extended
+fastapi
+uvicorn[standard]
+python-dotenv
+
+# Development
+pytest
+black
+flake8

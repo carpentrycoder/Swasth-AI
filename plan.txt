@@ -1,0 +1,141 @@
+--------------------------------------
+🧠 RECOMMENDED BUILD ORDER (Strategic)
+Phase 1 (Now)
+-------------------
+1️⃣ Symptoms
+2️⃣ Reminder
+-------------------
+Phase 2
+-------------------
+3️⃣ Risk
+4️⃣ Goals
+-------------------
+Phase 3
+-------------------
+5️⃣ Health Profile (OCR)
+6️⃣ Interactions
+7️⃣ Exercise
+-------------------
+
+
+SWASTHYAAI
+│   .venv
+│
+├── swasthyaai
+│   └── __pycache__
+│
+└── apps
+    ├── common
+    ├── core
+    ├── diet
+    ├── exercise
+    ├── goals
+    ├── health_profile
+    ├── interactions
+    ├── risk
+    ├── symptoms
+    │   └── __init__.py
+    │
+    ├── celery_app.py
+    ├── commands.txt
+    ├── startup.py
+├── main.py
+├── .gitattributes
+├── .gitignore
+├── docker-compose.yml
+├── Dockerfile
+├── README.md
+├── requirements.txt
+└── setup_project.py
+
+==========================================================
+
+We'll follow this layered pattern for each app:
+apps/
+ ├── health_profile/
+ │   ├── __init__.py
+ │   ├── models.py
+ │   ├── crud.py
+ │   ├── routes.py
+ │   ├── services.py
+ │   ├── schemas/
+ │   │   ├── request.py
+ │   │   └── response.py
+ │   └── tests/
+ │       └── test_health_profile.py
+
+==========================================================
+
+Here’s the common reusable pattern for every app in your project 👇
+**Pattern:**
+> Create DB models → Create Pydantic schemas → Create routes → Implement CRUD → Test with dummy data → Later integrate AI
+
+==========================================================
+
+APPS :
+==========================================================
+APP 1 : HEALTH PROFILE : 
+- create_user_profile: Creates a new UserProfile entry using provided data and commits it asynchronously.
+- get_user_profile: Retrieves a single user profile by ID using async SELECT.
+- update_user_profile: Updates fields of an existing profile and commits changes.
+- delete_user_profile: Removes a profile from the database.
+- add_health_metric: Adds a new HealthMetric entry linked to a user.
+- get_user_metrics: Fetches all HealthMetric entries for a given user.
+
+
+==========================================================
+
+DL sample JSON
+{
+  "age": 30,
+  "weight": 72,
+  "height": 175,
+  "bmi": 23.5,
+  "systolic_bp": 118,
+  "diastolic_bp": 78,
+
+  "gender": "male",
+  "activity": "moderate",
+  "goal": "weight-loss",
+  "health_condition": "none",
+  "diet_type": "veg",
+  "allergy": "none",
+
+  "meal1_name": "Oats",
+  "meal2_name": "Banana",
+  "meal3_name": "Paneer",
+  "meal4_name": "Broccoli",
+  "meal5_name": "Almonds",
+  "meal6_name": "Curd"
+}
+
+
+
+vitals_ai app :
+apps/
+ ├── vitals_ai/
+ │   ├── __init__.py
+ │   ├── models.py          # DB tables
+ │   ├── crud.py
+ │   ├── routes.py          # FastAPI endpoints
+ │   ├── services.py        # ML inference
+ │   ├── ml/
+ │   │   ├── baseline_lstm.pt
+ │   │   ├── anomaly_autoencoder.pt
+ │   │   ├── severity_ann.pt
+ │   │   ├── risk_transformer.pt
+ │   │   └── artifacts/
+ │   │       ├── scaler.pkl
+ │   │       └── thresholds.json
+ │   ├── schemas/
+ │   │   ├── request.py
+ │   │   └── response.py
+ │   └── tests/
+
+
+
+
+
+
+
+

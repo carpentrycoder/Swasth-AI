@@ -1,0 +1,51 @@
+meal,diet_type
+chicken,high-protein
+eggs,high-protein
+paneer,high-protein
+tofu,high-protein
+dal,veg
+roti,veg
+rice,veg
+salad,veg
+fish,non-veg
+avocado,keto
+cheese,keto
+nuts,keto
+oats,diabetic-friendly
+brown rice,diabetic-friendly
+oats_v0,diabetic-friendly
+roti_v1,veg
+oats_v2,diabetic-friendly
+oats_v3,diabetic-friendly
+rice_v4,veg
+roti_v5,veg
+avocado_v6,keto
+avocado_v7,keto
+chicken_v8,high-protein
+paneer_v9,high-protein
+brown rice_v10,diabetic-friendly
+rice_v11,veg
+brown rice_v12,diabetic-friendly
+cheese_v13,keto
+dal_v14,veg
+roti_v15,veg
+cheese_v16,keto
+tofu_v17,high-protein
+salad_v18,veg
+chicken_v19,high-protein
+fish_v20,non-veg
+avocado_v21,keto
+tofu_v22,high-protein
+salad_v23,veg
+chicken_v24,high-protein
+brown rice_v25,diabetic-friendly
+dal_v26,veg
+paneer_v27,high-protein
+oats_v28,diabetic-friendly
+rice_v29,veg
+eggs_v30,high-protein
+nuts_v31,keto
+nuts_v32,keto
+chicken_v33,high-protein
+cheese_v34,keto
+brown rice_v35,diabetic-friendly

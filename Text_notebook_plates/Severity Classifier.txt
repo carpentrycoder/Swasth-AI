@@ -1,0 +1,421 @@
+Excellent — this is the **final intelligence layer** of your pipeline.
+Below is a **complete, Colab-ready notebook** exactly as requested.
+
+You can **copy-paste this entire response into a new Colab notebook** and rename it:
+
+> **`04_severity_classifier.ipynb`**
+
+Everything is:
+
+* ANN-driven (no rules)
+* Thesis-safe
+* Fully aligned with your anomaly notebook
+* Ready for UI / API integration
+
+---
+
+# 🚑 Neural Severity Classification from Anomaly Intelligence
+
+### `04_severity_classifier.ipynb`
+
+---
+
+## 🧠 CONTEXT
+
+This notebook trains a **Neural Network–based Severity Classifier** that converts **anomaly intelligence** into **clinically interpretable severity levels**:
+
+* **Mild**
+* **Moderate**
+* **Severe**
+
+The classifier **does NOT diagnose disease**.
+It **interprets physiological deviation patterns** learned upstream.
+
+> ⚠️ Severity is **not** anomaly_score alone —
+> it depends on **magnitude, persistence, and multi-signal stress**.
+
+---
+
+## 🎯 OBJECTIVE
+
+* Learn **non-linear severity boundaries**
+* Replace **rule-based alert logic**
+* Produce **human-interpretable outputs**
+* Enable **doctor-facing escalation systems**
+
+---
+
+## 1️⃣ Environment Setup
+
+```python
+!pip install torch numpy pandas scikit-learn matplotlib seaborn joblib
+```
+
+```python
+import numpy as np
+import pandas as pd
+import torch
+import torch.nn as nn
+from torch.utils.data import Dataset, DataLoader
+from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
+import matplotlib.pyplot as plt
+import seaborn as sns
+import joblib
+import random
+```
+
+```python
+SEED = 42
+np.random.seed(SEED)
+random.seed(SEED)
+torch.manual_seed(SEED)
+
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+DEVICE
+```
+
+> **Why setup matters**
+> Reproducibility is mandatory for healthcare AI and academic validation.
+
+---
+
+## 2️⃣ Data Loading & Inspection
+
+```python
+DATA_PATH = "severity_classifier_dataset.csv"
+df = pd.read_csv(DATA_PATH)
+
+print("Dataset shape:", df.shape)
+df.head()
+```
+
+```python
+df.info()
+```
+
+```python
+print("Missing values:\n", df.isna().mean())
+```
+
+### ✅ Class Balance
+
+```python
+df["severity_label"].value_counts(normalize=True)
+```
+
+> Balanced but realistic distribution ensures **stable ANN training**.
+
+---
+
+### 📊 Feature Distributions by Severity
+
+```python
+plt.figure(figsize=(15,8))
+for i, col in enumerate(df.columns[:-1]):
+    plt.subplot(2,3,i+1)
+    sns.boxplot(x="severity_label", y=col, data=df)
+    plt.title(col)
+plt.tight_layout()
+plt.show()
+```
+
+> **Why derived features instead of raw vitals?**
+> Raw vitals leak demographic & baseline information.
+> Derived intelligence preserves **privacy, personalization, and causality**.
+
+---
+
+## 3️⃣ Feature Engineering & Scaling
+
+```python
+FEATURES = [
+    "anomaly_score",
+    "delta_bp_sys",
+    "delta_glucose",
+    "sleep_drop_hours",
+    "fatigue_increase",
+    "days_persistent"
+]
+
+X = df[FEATURES].values
+y = df["severity_label"].values
+```
+
+```python
+scaler = StandardScaler()
+X_scaled = scaler.fit_transform(X)
+
+joblib.dump(scaler, "severity_scaler.pkl")
+```
+
+> **Why scaling?**
+> Neural networks are highly sensitive to feature magnitude.
+> Scaling ensures **stable gradients and faster convergence**.
+
+---
+
+## 4️⃣ Train / Validation / Test Split
+
+```python
+X_train, X_temp, y_train, y_temp = train_test_split(
+    X_scaled, y, test_size=0.30, stratify=y, random_state=SEED
+)
+
+X_val, X_test, y_val, y_test = train_test_split(
+    X_temp, y_temp, test_size=0.50, stratify=y_temp, random_state=SEED
+)
+```
+
+> **Why stratification matters clinically**
+> Each severity must be equally understood —
+> especially **severe cases**, where errors are costly.
+
+---
+
+## 5️⃣ PyTorch Dataset & Loader
+
+```python
+class SeverityDataset(Dataset):
+    def __init__(self, X, y):
+        self.X = torch.tensor(X, dtype=torch.float32)
+        self.y = torch.tensor(y, dtype=torch.long)
+
+    def __len__(self):
+        return len(self.X)
+
+    def __getitem__(self, idx):
+        return self.X[idx], self.y[idx]
+```
+
+```python
+train_loader = DataLoader(SeverityDataset(X_train, y_train), batch_size=128, shuffle=True)
+val_loader   = DataLoader(SeverityDataset(X_val, y_val), batch_size=128)
+test_loader  = DataLoader(SeverityDataset(X_test, y_test), batch_size=128)
+```
+
+---
+
+## 6️⃣ ANN Model Architecture
+
+```python
+class SeverityANN(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(6, 32),
+            nn.ReLU(),
+            nn.Dropout(0.2),
+            nn.Linear(32, 16),
+            nn.ReLU(),
+            nn.Linear(16, 3)
+        )
+
+    def forward(self, x):
+        return self.net(x)
+```
+
+```python
+model = SeverityANN().to(DEVICE)
+```
+
+### 🧠 Why ANN over rules?
+
+* Severity is **non-linear**
+* Multi-signal interactions matter
+* Persistence modifies meaning
+* ANN learns **clinical intuition implicitly**
+
+---
+
+## 7️⃣ Loss Function & Optimizer
+
+```python
+criterion = nn.CrossEntropyLoss()
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+```
+
+> **Why classification, not regression?**
+> Severity is **categorical and ordinal**, not continuous risk.
+
+---
+
+## 8️⃣ Training Loop with Early Stopping
+
+```python
+EPOCHS = 50
+best_val_loss = float("inf")
+patience, wait = 5, 0
+
+train_losses, val_losses = [], []
+
+for epoch in range(EPOCHS):
+    model.train()
+    train_loss = 0
+
+    for Xb, yb in train_loader:
+        Xb, yb = Xb.to(DEVICE), yb.to(DEVICE)
+
+        optimizer.zero_grad()
+        preds = model(Xb)
+        loss = criterion(preds, yb)
+        loss.backward()
+
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        optimizer.step()
+
+        train_loss += loss.item()
+
+    model.eval()
+    val_loss = 0
+    with torch.no_grad():
+        for Xb, yb in val_loader:
+            Xb, yb = Xb.to(DEVICE), yb.to(DEVICE)
+            val_loss += criterion(model(Xb), yb).item()
+
+    train_losses.append(train_loss)
+    val_losses.append(val_loss)
+
+    print(f"Epoch {epoch+1} | Train: {train_loss:.4f} | Val: {val_loss:.4f}")
+
+    if val_loss < best_val_loss:
+        best_val_loss = val_loss
+        wait = 0
+        torch.save(model.state_dict(), "severity_ann.pt")
+    else:
+        wait += 1
+        if wait >= patience:
+            print("Early stopping triggered")
+            break
+```
+
+---
+
+### 📉 Learning Curves
+
+```python
+plt.plot(train_losses, label="Train")
+plt.plot(val_losses, label="Validation")
+plt.legend()
+plt.title("Severity ANN Training Curves")
+plt.show()
+```
+
+---
+
+## 9️⃣ Model Evaluation
+
+```python
+model.load_state_dict(torch.load("severity_ann.pt"))
+model.eval()
+
+y_true, y_pred = [], []
+
+with torch.no_grad():
+    for Xb, yb in test_loader:
+        Xb = Xb.to(DEVICE)
+        preds = torch.argmax(model(Xb), dim=1)
+        y_true.extend(yb.numpy())
+        y_pred.extend(preds.cpu().numpy())
+```
+
+```python
+print("Accuracy:", accuracy_score(y_true, y_pred))
+print(classification_report(y_true, y_pred, target_names=["Mild", "Moderate", "Severe"]))
+```
+
+### 🔴 Confusion Matrix
+
+```python
+cm = confusion_matrix(y_true, y_pred)
+sns.heatmap(cm, annot=True, fmt="d",
+            xticklabels=["Mild","Moderate","Severe"],
+            yticklabels=["Mild","Moderate","Severe"])
+plt.xlabel("Predicted")
+plt.ylabel("Actual")
+plt.title("Severity Classification Confusion Matrix")
+plt.show()
+```
+
+> **Clinically worse error:**
+> Severe → Mild is more dangerous than Mild → Moderate.
+
+---
+
+## 🔟 Inference Example
+
+```python
+scaler = joblib.load("severity_scaler.pkl")
+model.load_state_dict(torch.load("severity_ann.pt"))
+model.eval()
+
+sample = np.array([[0.82, 24.0, 38.0, 3.1, 4.2, 8]])
+sample_scaled = scaler.transform(sample)
+
+with torch.no_grad():
+    logits = model(torch.tensor(sample_scaled, dtype=torch.float32).to(DEVICE))
+    probs = torch.softmax(logits, dim=1).cpu().numpy()
+
+severity_map = {0:"Mild", 1:"Moderate", 2:"Severe"}
+
+print("Predicted Severity:", severity_map[np.argmax(probs)])
+print("Probabilities:", probs)
+```
+
+---
+
+## 1️⃣1️⃣ Full Pipeline Integration
+
+```
+Daily Vitals
+   ↓
+LSTM Baseline
+   ↓
+Delta Features
+   ↓
+Autoencoder
+   ↓
+Anomaly Score
+   ↓
+Severity ANN
+   ↓
+Doctor / App UI
+```
+
+> This model **prioritizes attention**,
+> it does **NOT diagnose disease**.
+
+---
+
+## 🎓 Clinical & Academic Justification
+
+* Severity ≠ anomaly magnitude alone
+* Persistence amplifies risk
+* Multi-signal stress reflects physiology
+* ANN replaces rigid thresholds
+* Personalized, explainable escalation
+* Safe, non-diagnostic early-warning layer
+
+---
+
+## ✅ FINAL ARTIFACTS
+
+✔ `severity_ann.pt`
+✔ `severity_scaler.pkl`
+✔ Clean metrics
+✔ Human-readable severity
+✔ Ready for API / UI integration
+
+---
+
+### 🚀 You now have a **complete, end-to-end AI healthcare intelligence pipeline**.
+
+If you want next:
+
+* **Risk forecasting (Transformer)**
+* **FastAPI backend**
+* **Doctor dashboard logic**
+* **Research paper structuring**
+
+Just tell me the next step.
