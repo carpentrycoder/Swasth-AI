@@ -6,6 +6,19 @@ from .crud import *
 from swasthyaai.apps.core.db import get_db
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
+import json
+import requests
+
+OPENROUTER_API_KEY = ""
+
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+HEADERS = {
+    "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+    "Content-Type": "application/json",
+    "HTTP-Referer": "http://localhost",
+    "X-Title": "SwasthyaAI"
+}
 
 router = APIRouter(prefix="/diet", tags=["Diet Recommendation"])
 
@@ -152,6 +165,83 @@ async def create_or_update_diet_recommendation(
             "action": action,
             "diet_profile_id": profile.id,
             "recommendations": recommendation
+        }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/nutrient-predict-recipes/", response_model=NutrientResponseRecipes)
+async def predict_recipes(data: NutrientRequest):
+    try:
+        probs, nutrients, foods = await predict_foods_async(data.dict())
+
+        # ==============================
+        # OPENROUTER – INDIAN RECIPE MAP
+        # ==============================
+        recipe_payload = {
+            "model": "openai/gpt-4o-mini",
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "ROLE: Indian recipe mapping engine.\n\n"
+                        "SOURCE OF TRUTH:\n"
+                        "- Use ONLY the foods provided in input.\n\n"
+                        "STEP 1 – CLEANING:\n"
+                        "- Ignore non-food items (e.g. sunlight, doctor advice).\n"
+                        "- Ignore empty or non-edible entries.\n\n"
+                        "STEP 2 – RECIPE FORMATION:\n"
+                        "- Combine compatible foods into SIMPLE Indian dishes.\n"
+                        "- Use common Indian household logic only.\n\n"
+                        "STRICT RULES:\n"
+                        "- Do NOT add new ingredients.\n"
+                        "- Do NOT add nutrition or health claims.\n"
+                        "- Do NOT give medical advice.\n"
+                        "- Indian dishes ONLY.\n\n"
+                        "OUTPUT RULES:\n"
+                        "- Valid JSON only.\n"
+                        "- Empty arrays allowed if not applicable.\n"
+                        "- No explanations."
+                    )
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        "INPUT FOOD DATA (grouped by nutrient):\n"
+                        f"{json.dumps(foods)}\n\n"
+                        "OUTPUT FORMAT (exact):\n"
+                        "{\n"
+                        '  "breakfast": ["recipe name"],\n'
+                        '  "brunch": ["recipe name"],\n'
+                        '  "lunch": ["recipe name"],\n'
+                        '  "dinner": ["recipe name"]\n'
+                        "}"
+                    )
+                }
+            ],
+            "temperature": 0.15
+        }
+
+        recipe_resp = requests.post(
+            OPENROUTER_URL,
+            headers=HEADERS,
+            json=recipe_payload
+        )
+
+        recipe_json = recipe_resp.json()
+        indian_recipes = json.loads(
+            recipe_json["choices"][0]["message"]["content"]
+        )
+
+        # ==============================
+        # FINAL RESPONSE
+        # ==============================
+        return {
+            "nutrient_probabilities": probs,
+            "required_nutrients": nutrients,
+            "food_recommendations": foods,
+            "indian_recipe_suggestions": indian_recipes
         }
 
     except Exception as e:
